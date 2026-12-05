@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+datos.json
+.env
+.git
+test_aislamiento.py
+migrar.py

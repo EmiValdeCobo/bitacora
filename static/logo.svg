@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Mi Bitácora">
+  <rect width="64" height="64" rx="14" fill="#5b3fd6"/>
+  <path d="M32 18c-4-3-10-4-17-3v31c7-1 13 0 17 3 4-3 10-4 17-3V15c-7-1-13 0-17 3z" fill="#fff"/>
+  <path d="M32 18v31" stroke="#5b3fd6" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M20 24c3-.4 6 0 8 1M20 30c3-.4 6 0 8 1M20 36c3-.4 6 0 8 1" stroke="#b9acf5" stroke-width="2" stroke-linecap="round" fill="none"/>
+  <path d="M38 14h9v20l-4.5-3.5L38 34z" fill="#ff8a3d"/>
+</svg>

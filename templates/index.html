@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mi Bitácora</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+</head>
+<body>
+  <section id="acceso" class="acceso" hidden>
+    <div class="caja">
+      <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="72" height="72">
+      <h1>Mi Bitácora</h1>
+      <p class="suave">Tu registro personal de lo que lees y ves. Cada cuenta de Google tiene el suyo.</p>
+      <button id="entrar" class="principal">Entrar con Google</button>
+      <p class="error" id="error-acceso" role="alert"></p>
+    </div>
+  </section>
+
+  <div id="app" hidden>
+  <header>
+    <div class="marca">
+      <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="44" height="44">
+      <div>
+        <h1>Mi Bitácora</h1>
+        <p>Lo que leo y lo que veo</p>
+      </div>
+    </div>
+    <button id="nuevo" class="principal">+ Agregar</button>
+  </header>
+
+  <main>
+    <section id="resumen" aria-label="Resumen"></section>
+
+    <section class="filtros">
+      <input id="buscar" type="search" placeholder="Buscar por título" aria-label="Buscar por título">
+      <select id="filtro-tipo" aria-label="Filtrar por tipo"><option value="">Todos los tipos</option></select>
+      <select id="filtro-estado" aria-label="Filtrar por estado"><option value="">Todos los estados</option></select>
+    </section>
+
+    <p id="aviso" role="status"></p>
+    <section id="lista"></section>
+  </main>
+
+  <footer>
+    <button id="respaldo" class="enlace">Descargar respaldo</button>
+    <span><span id="cuenta" class="suave"></span> <button id="salir" class="enlace">Cerrar sesión</button></span>
+  </footer>
+
+  <dialog id="dialogo">
+    <form id="formulario">
+      <h2 id="titulo-dialogo">Agregar</h2>
+      <label class="ancho">Título<input name="titulo" required maxlength="150"></label>
+      <label>Tipo<select name="tipo"></select></label>
+      <label>Estado<select name="estado"></select></label>
+      <label class="capitulos"><span id="etq-progreso">Capítulo actual</span><input name="progreso" type="number" min="0" step="any" inputmode="decimal"></label>
+      <label class="capitulos">Total (opcional)<input name="total" type="number" min="0" step="any" inputmode="decimal"></label>
+      <label class="capitulos">Temporada<input name="temporada" type="number" min="0" inputmode="numeric"></label>
+      <label>Mi nota (0 a 10)<input name="nota" type="number" min="0" max="10" step="0.1" inputmode="decimal"></label>
+      <label class="ancho">Enlace donde lo sigo<input name="enlace" type="url" maxlength="500" placeholder="https://"></label>
+      <label class="ancho">Enlace de la portada<input name="portada" type="url" maxlength="500" placeholder="https://"></label>
+      <label class="ancho">…o sube una imagen (se reduce a 400x600 y 300 KB)<input id="archivo" type="file" accept="image/*"></label>
+      <p class="ancho suave" id="estado-imagen"></p>
+      <label class="ancho casilla" id="quitar-imagen" hidden><input type="checkbox" id="quitar"> Quitar la imagen subida</label>
+      <label class="ancho">Comentario<textarea name="comentario" rows="3" maxlength="1000"></textarea></label>
+      <p class="error ancho" id="error-form"></p>
+      <div class="botones ancho">
+        <button type="button" id="borrar" class="peligro">Eliminar</button>
+        <span></span>
+        <button type="button" id="cancelar">Cancelar</button>
+        <button class="principal">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  </div>
+
+  <script type="application/json" id="config-firebase">{{ config_web|tojson }}</script>
+  <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
