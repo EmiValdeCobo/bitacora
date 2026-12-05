@@ -27,6 +27,8 @@ en qué capítulo vas, estado, nota, enlace, portada (enlace o imagen subida) y 
 1. Menú **Compilación > Authentication > Comenzar**.
 2. Pestaña **Método de acceso** > **Google** > **Habilitar**.
 3. Elige tu correo como "correo de asistencia del proyecto" > **Guardar**.
+4. **Agregar proveedor nuevo** > **Correo electrónico/contraseña** > activa solo la primera opción > **Guardar**.
+   Así también se puede crear una cuenta con correo y contraseña.
 
 > Google como proveedor no tiene costo. No actives el acceso por teléfono (SMS) ni aceptes
 > actualizaciones de Authentication que no necesites.

@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
-import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
+import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 
 const TIPOS = { manga: "Manga", manhwa: "Manhwa", manhua: "Manhua", novela: "Novela", libro: "Libro", anime: "Anime", serie: "Serie", pelicula: "Película" };
 const ESTADOS = { en_progreso: "En progreso", pendiente: "Pendiente", completado: "Terminado", pausado: "Pausado", abandonado: "Abandonado" };
@@ -232,16 +232,85 @@ $("#cancelar").onclick = () => $("#dialogo").close();
 form.tipo.onchange = ajustarCampos;
 for (const s of ["#buscar", "#filtro-tipo", "#filtro-estado"]) $(s).oninput = pintar;
 
-// --- Acceso con Google
-$("#entrar").onclick = async () => {
-  $("#error-acceso").textContent = "";
+// --- Acceso: Google o correo y contraseña
+const formAcceso = $("#form-acceso");
+let modoCrear = false;
+const MENSAJES = {
+  "auth/unauthorized-domain": "Este dominio no está autorizado en Firebase (Authentication > Configuración > Dominios autorizados).",
+  "auth/invalid-credential": "Correo o contraseña incorrectos.",
+  "auth/wrong-password": "Correo o contraseña incorrectos.",
+  "auth/user-not-found": "Correo o contraseña incorrectos.",
+  "auth/invalid-email": "Ese correo no es válido.",
+  "auth/email-already-in-use": "Ya existe una cuenta con ese correo. Inicia sesión.",
+  "auth/weak-password": "La contraseña debe tener al menos 6 caracteres.",
+  "auth/too-many-requests": "Demasiados intentos. Espera unos minutos.",
+  "auth/operation-not-allowed": "Este método de acceso no está activado en Firebase.",
+  "auth/account-exists-with-different-credential": "Ese correo ya está registrado con otro método. Usa ese método.",
+  "auth/network-request-failed": "Sin conexión. Revisa tu internet.",
+};
+const avisarAcceso = (error = "", ok = "") => { $("#error-acceso").textContent = error; $("#ok-acceso").textContent = ok; };
+const mensajeDe = (e, porDefecto) => MENSAJES[e.code] || porDefecto;
+
+function cambiarModo(crear) {
+  modoCrear = crear;
+  $("#tab-entrar").setAttribute("aria-selected", String(!crear));
+  $("#tab-crear").setAttribute("aria-selected", String(crear));
+  $("#titulo-acceso").textContent = crear ? "Crea tu cuenta" : "Bienvenido de nuevo";
+  $("#sub-acceso").textContent = crear ? "Solo necesitas un correo y una contraseña." : "Entra para seguir tu registro de lo que lees y ves.";
+  $("#enviar-acceso").textContent = crear ? "Crear cuenta" : "Iniciar sesión";
+  formAcceso.clave.autocomplete = crear ? "new-password" : "current-password";
+  $("#ayuda-clave").hidden = !crear;
+  $("#olvide").hidden = crear;
+  avisarAcceso();
+}
+$("#tab-entrar").onclick = () => cambiarModo(false);
+$("#tab-crear").onclick = () => cambiarModo(true);
+$("#ver-clave").onclick = () => {
+  const ver = formAcceso.clave.type === "password";
+  formAcceso.clave.type = ver ? "text" : "password";
+  $("#ver-clave").textContent = ver ? "Ocultar" : "Mostrar";
+  $("#ver-clave").setAttribute("aria-label", ver ? "Ocultar contraseña" : "Mostrar contraseña");
+};
+
+async function ocupado(boton, tarea) {
+  boton.disabled = true;
+  boton.setAttribute("aria-busy", "true");
+  try { await tarea(); } finally { boton.disabled = false; boton.removeAttribute("aria-busy"); }
+}
+
+$("#entrar").onclick = () => ocupado($("#entrar"), async () => {
+  avisarAcceso();
   try { await signInWithPopup(auth, new GoogleAuthProvider()); }
   catch (e) {
-    const sinPermiso = e.code === "auth/unauthorized-domain";
-    $("#error-acceso").textContent = sinPermiso
-      ? "Este dominio no está autorizado en Firebase (Authentication > Configuración > Dominios autorizados)."
-      : e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request" ? "" : "No se pudo entrar con Google. Intenta de nuevo.";
+    if (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") return;
+    avisarAcceso(mensajeDe(e, "No se pudo entrar con Google. Intenta de nuevo."));
   }
+});
+
+formAcceso.onsubmit = (ev) => {
+  ev.preventDefault();
+  const correo = formAcceso.correo.value.trim();
+  const clave = formAcceso.clave.value;
+  if (!formAcceso.correo.checkValidity() || !correo) return avisarAcceso("Escribe un correo válido.");
+  if (clave.length < 6) return avisarAcceso("La contraseña debe tener al menos 6 caracteres.");
+  ocupado($("#enviar-acceso"), async () => {
+    avisarAcceso();
+    try {
+      if (modoCrear) await createUserWithEmailAndPassword(auth, correo, clave);
+      else await signInWithEmailAndPassword(auth, correo, clave);
+    } catch (e) {
+      avisarAcceso(mensajeDe(e, modoCrear ? "No se pudo crear la cuenta." : "No se pudo iniciar sesión."));
+    }
+  });
+};
+
+$("#olvide").onclick = async () => {
+  const correo = formAcceso.correo.value.trim();
+  if (!correo || !formAcceso.correo.checkValidity()) { formAcceso.correo.focus(); return avisarAcceso("Escribe tu correo arriba y vuelve a pulsar."); }
+  try {
+    await sendPasswordResetEmail(auth, correo);
+    avisarAcceso("", "Si existe una cuenta con ese correo, te enviamos un enlace para cambiar la contraseña.");
+  } catch (e) { avisarAcceso(mensajeDe(e, "No se pudo enviar el correo.")); }
 };
 $("#salir").onclick = () => signOut(auth);
 $("#respaldo").onclick = async () => {
@@ -257,7 +326,7 @@ $("#respaldo").onclick = async () => {
 if (!auth) {
   $("#acceso").hidden = false;
   $("#error-acceso").textContent = "Falta configurar Firebase en el servidor (FIREBASE_API_KEY y FIREBASE_PROJECT_ID).";
-  $("#entrar").disabled = true;
+  for (const b of document.querySelectorAll("#acceso button")) b.disabled = true;
 } else {
   onAuthStateChanged(auth, (usuario) => {
     $("#acceso").hidden = !!usuario;
