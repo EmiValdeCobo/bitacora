@@ -1,0 +1,13 @@
+.venv/
+.git/
+.github/
+__pycache__/
+.pytest_cache/
+datos.json
+test_*.py
+migrar.py
+desplegar.sh
+Dockerfile
+requirements-dev.txt
+*-firebase-adminsdk-*.json
+cuenta-servicio*.json

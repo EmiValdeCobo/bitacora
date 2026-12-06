@@ -5,3 +5,8 @@ __pycache__/
 datos.json
 *.tmp
 .env
+
+# Claves de cuentas de servicio: NUNCA al repositorio
+*-firebase-adminsdk-*.json
+cuenta-servicio*.json
+.vercel/

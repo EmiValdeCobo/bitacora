@@ -9,3 +9,6 @@ datos.json
 test_*.py
 requirements-dev.txt
 migrar.py
+api/
+vercel.json
+.vercelignore

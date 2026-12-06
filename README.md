@@ -34,6 +34,26 @@ Frontend en JavaScript sin framework, con módulos ES (`static/js/`) y CSS propi
 - Cabeceras de seguridad: CSP, `X-Frame-Options`, HSTS (en Cloud Run) y `nosniff`.
 - La lista compartida solo muestra título, tipo, estado, avance, nota y portada; nunca comentarios, enlaces ni correo.
 
+## Publicar gratis en Vercel (sin tarjeta)
+Usa Firebase en el plan gratuito **Spark** (Authentication + Firestore) y Vercel Hobby para el servidor.
+
+1. **Firebase > Authentication > Método de acceso**: habilita Google y Correo electrónico/contraseña.
+2. **Firebase > Firestore Database > Crear base de datos** (modo producción). En **Reglas** pega `firestore.rules` y publica.
+3. **Firebase > Configuración del proyecto > Cuentas de servicio > Generar nueva clave privada**.
+   Se descarga un `.json`. Es una contraseña de administrador: **no lo subas a GitHub ni lo compartas**.
+4. En vercel.com entra con GitHub > **Add New > Project** > importa este repositorio (sin cambiar nada del build).
+5. Antes de **Deploy**, en **Environment Variables** agrega:
+   - `FIREBASE_API_KEY` = la `apiKey` de tu app web
+   - `FIREBASE_PROJECT_ID` = el `projectId`
+   - `FIREBASE_SERVICE_ACCOUNT` = el contenido completo del `.json` del paso 3 (pégalo tal cual)
+   - Opcionales: `CORREOS_PERMITIDOS`, `TMDB_API_KEY`
+6. **Deploy**. Luego en **Firebase > Authentication > Configuración > Dominios autorizados** agrega tu dominio
+   de Vercel (por ejemplo `mi-bitacora.vercel.app`).
+
+Cada `git push` a `main` vuelve a publicar solo. Límites gratuitos: revisa los cupos vigentes de Vercel Hobby
+y de Firestore Spark (aprox. 50.000 lecturas y 20.000 escrituras al día). Si se agotan, Firestore deja de
+responder hasta el día siguiente, pero **no cobra**.
+
 ## Publicar en Google Cloud (paso a paso)
 
 ### 1. Agregar Firebase a tu proyecto y crear la app web

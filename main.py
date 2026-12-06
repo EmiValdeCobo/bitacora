@@ -34,8 +34,26 @@ ESTADOS = {"en_progreso": "En progreso", "pendiente": "Pendiente", "completado":
            "pausado": "Pausado", "abandonado": "Abandonado"}
 VERSION_DATOS = 1
 
-# K_SERVICE solo existe dentro de Cloud Run
-EN_NUBE = bool(os.environ.get("K_SERVICE"))
+# K_SERVICE existe en Cloud Run y VERCEL en Vercel: en ambos se usa Firestore
+EN_NUBE = bool(os.environ.get("K_SERVICE") or os.environ.get("VERCEL"))
+
+
+def cuenta_de_servicio():
+    """Lee la cuenta de servicio de Firebase desde FIREBASE_SERVICE_ACCOUNT (el JSON completo).
+
+    Hace falta fuera de Google Cloud (por ejemplo en Vercel). En Cloud Run no se usa:
+    allí las credenciales vienen solas. Devuelve un dict o None.
+    """
+    crudo = os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
+    if not crudo:
+        return None
+    try:
+        datos = json.loads(crudo if crudo.startswith("{") else base64.b64decode(crudo).decode())
+    except (ValueError, binascii.Error):
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT no es un JSON válido")
+    if datos.get("type") != "service_account":
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT debe ser la clave JSON de una cuenta de servicio")
+    return datos
 
 # Portadas subidas: JPEG, máximo 400x600 px y 300 KB
 PORTADA_MAX_BYTES = 300 * 1024
@@ -206,7 +224,14 @@ class AlmacenFirestore:
         if cliente is None:
             from google.cloud import firestore
 
-            cliente = firestore.Client()
+            info = cuenta_de_servicio()
+            if info:
+                from google.oauth2 import service_account
+
+                credenciales = service_account.Credentials.from_service_account_info(info)
+                cliente = firestore.Client(project=info["project_id"], credentials=credenciales)
+            else:
+                cliente = firestore.Client()
         self.db = cliente
 
     def _usuario(self, uid):
@@ -300,13 +325,16 @@ def verificador_firebase(proyecto):
     Comprueba firma, caducidad, emisor y que el token sea de ESTE proyecto.
     """
     import firebase_admin
+    import firebase_admin.credentials
     from firebase_admin import auth
     from google.auth.exceptions import DefaultCredentialsError
 
     try:
         app = firebase_admin.get_app()
     except ValueError:
-        app = firebase_admin.initialize_app(options={"projectId": proyecto})
+        info = cuenta_de_servicio()
+        credencial = firebase_admin.credentials.Certificate(info) if info else None
+        app = firebase_admin.initialize_app(credencial, options={"projectId": proyecto})
 
     def verificar(token):
         try:
