@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Bitácora compartida</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+</head>
+<body>
+  <header class="barra">
+    <div class="marca">
+      <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="40" height="40">
+      <div>
+        <h1>Bitácora compartida</h1>
+        <p class="suave">{{ registros|length }} títulos · solo lectura</p>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="lista vista-cuadricula">
+      {% for r in registros %}
+      <article class="tarjeta {{ r.tipo }}">
+        <div class="portada">
+          <span aria-hidden="true">{{ r.titulo[:1]|upper }}</span>
+          {% if r.portada %}<img src="{{ r.portada }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+        </div>
+        <div class="info">
+          <h2>{% if r.favorito %}<span aria-label="Favorito">♥ </span>{% endif %}{{ r.titulo }}</h2>
+          <p class="meta">
+            <span class="chip">{{ tipos[r.tipo] }}</span>
+            <span class="chip estado {{ r.estado }}">{{ estados[r.estado] }}</span>
+            {% if r.nota is not none %}<span class="chip" aria-label="Nota {{ r.nota }} de 10">★ {{ r.nota }}</span>{% endif %}
+          </p>
+          {% if r.tipo != 'pelicula' %}
+          <p class="avance">{% if r.temporada is not none %}T{{ r.temporada }} · {% endif %}{{ 'Ep.' if r.tipo in ['anime','serie'] else 'Cap.' }} {{ r.progreso }}{% if r.total %} de {{ r.total }}{% endif %}</p>
+          {% endif %}
+        </div>
+      </article>
+      {% else %}
+      <p class="vacio">Esta bitácora está vacía.</p>
+      {% endfor %}
+    </section>
+  </main>
+</body>
+</html>

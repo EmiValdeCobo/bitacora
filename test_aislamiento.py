@@ -120,7 +120,7 @@ def test_cada_cuenta_ve_solo_lo_suyo(cliente):
     assert [r["titulo"] for r in ana] == ["Solo Leveling"]
     assert [r["titulo"] for r in beto] == ["Naruto"]
     assert id_ana not in [r["id"] for r in beto]
-    assert [r["titulo"] for r in cliente.get("/api/exportar", headers=h("token-beto")).get_json()] == ["Naruto"]
+    assert [r["titulo"] for r in cliente.get("/api/exportar", headers=h("token-beto")).get_json()["registros"]] == ["Naruto"]
 
 
 def test_no_se_puede_tocar_el_registro_ajeno(cliente):
@@ -206,7 +206,7 @@ def test_firestore_guarda_en_la_ruta_por_usuario():
     fs = FirestoreFalso()
     a = AlmacenFirestore(fs)
     r = a.crear("ana", {"titulo": "x"})
-    a.guardar_portada("ana", r["id"], b"jpegbytes")
+    a.guardar_portada("ana", r["id"], b"jpegbytes", "v1")
     assert ("usuarios", "ana", "registros", r["id"]) in fs.bd
     assert ("usuarios", "ana", "portadas", r["id"]) in fs.bd
     assert a.listar("beto") == [] and a.obtener("beto", r["id"]) is None and a.leer_portada("beto", r["id"]) is None

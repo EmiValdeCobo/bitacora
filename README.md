@@ -3,16 +3,36 @@
 Registro de mangas, manhwas, manhuas, novelas, libros, anime, series y películas:
 en qué capítulo vas, estado, nota, enlace, portada (enlace o imagen subida) y comentario.
 
-**Tecnologías:** Python (Flask), Cloud Run, Firestore y Firebase Authentication (Google).
+**Tecnologías:** Python (Flask), Cloud Run, Firestore y Firebase Authentication (Google o correo y contraseña).
+Frontend en JavaScript sin framework, con módulos ES (`static/js/`) y CSS propio con tokens (`static/estilo.css`).
+
+## Qué puedes hacer
+- Agregar títulos en segundos y **buscar portada y total** automáticamente (AniList para manga/manhwa/manhua/novela/anime,
+  Open Library para libros y TMDB para series y películas si configuras `TMDB_API_KEY`).
+- **+1 capítulo** al instante, sección **Continuar**, ordenar, buscar, filtrar por estado, tipo, **etiquetas** y **favoritos**.
+- Vista de **lista o cuadrícula**, tema **claro/oscuro/sistema**, instalable como app (**PWA**).
+- **Eliminar con deshacer**, **estadísticas** del año, **exportar e importar** respaldos.
+- **Compartir** tu lista con un enlace de solo lectura (revocable) y **borrar tu cuenta** con todos tus datos.
+
+## Estructura
+    main.py                 servidor: almacenes, validación, API, cabeceras de seguridad
+    templates/              index.html (app) y compartida.html (lista pública de solo lectura)
+    static/js/              main.js (arranque), api.js, estado.js, lista.js, formulario.js, cuenta.js, acceso.js, portadas.js
+    static/sw.js            service worker (solo guarda la interfaz; nunca /api/)
+    firestore.rules         reglas: todo cerrado al navegador
+    test_*.py               pruebas (aislamiento entre cuentas y reglas de negocio)
 
 ## Cómo protege tus datos
-- Entras con tu cuenta de Google. El navegador envía un token en cada petición.
+- Entras con Google o con correo y contraseña. El navegador envía un token en cada petición.
 - El servidor **verifica el token con Firebase en cada petición** y saca el `uid` de ahí;
   nunca de lo que envíe el navegador.
 - Cada cuenta guarda sus datos aparte: `usuarios/{uid}/registros/{id}` y `usuarios/{uid}/portadas/{id}`.
   Una cuenta no puede ver ni modificar los datos ni las imágenes de otra.
 - Portadas subidas: JPEG, máximo 400x600 px y 300 KB (el navegador reduce la imagen solo).
 - Opcional: `CORREOS_PERMITIDOS` (lista separada por comas) limita qué cuentas pueden entrar.
+- Límites por cuenta: `MAX_REGISTROS` (2000 por defecto) y `MAX_ESCRITURAS_MINUTO` (120).
+- Cabeceras de seguridad: CSP, `X-Frame-Options`, HSTS (en Cloud Run) y `nosniff`.
+- La lista compartida solo muestra título, tipo, estado, avance, nota y portada; nunca comentarios, enlaces ni correo.
 
 ## Publicar en Google Cloud (paso a paso)
 
@@ -53,7 +73,7 @@ Sin esto, el botón de Google falla con "dominio no autorizado".
    (`localhost` ya viene autorizado.)
 
 ### 5. Probar
-Abre el enlace y pulsa **Entrar con Google**. Para comprobar el aislamiento, entra con una
+Abre el enlace y pulsa **Continuar con Google** (o crea una cuenta con correo). Para comprobar el aislamiento, entra con una
 segunda cuenta de Google: debe verse vacía, sin nada de la primera.
 
 ### 6. Migrar datos antiguos (solo si tenías datos en `registros` / `portadas`)
@@ -69,16 +89,21 @@ viejos nunca se asignan a la primera persona que entre.
 
 ### Firestore: reglas
 La app accede a Firestore solo desde el servidor. Para que nadie lo use directo desde un navegador,
-en Firebase > **Firestore Database > Reglas** deja:
-
-    rules_version = '2';
-    service cloud.firestore {
-      match /databases/{database}/documents {
-        match /{document=**} { allow read, write: if false; }
-      }
-    }
+copia el contenido de `firestore.rules` en Firebase > **Firestore Database > Reglas** > **Publicar**.
 
 El servidor no se ve afectado: usa credenciales de administrador.
+
+### Opcional: datos de series y películas
+Crea una cuenta gratuita en themoviedb.org, copia el "token de lectura de la API" y despliega con:
+
+    TMDB_API_KEY=eyJ... bash desplegar.sh
+
+### Respaldos automáticos (recomendado)
+Activa la recuperación a un punto en el tiempo (7 días) de Firestore:
+
+    gcloud firestore databases update --database='(default)' --enable-pitr
+
+Revisa su precio vigente antes. Además, cada persona puede descargar su respaldo desde ⚙️ > Respaldos.
 
 ## Evitar cobros
 - Pon un presupuesto con alerta: Consola de Google Cloud > **Facturación > Presupuestos y alertas** >
@@ -88,16 +113,21 @@ El servidor no se ve afectado: usa credenciales de administrador.
   los cupos gratuitos pueden cambiar.
 
 ## Probar en tu computadora
-    pip install -r requirements.txt
-    python -m pytest -q        # pruebas de aislamiento entre usuarios y migración
+    pip install -r requirements-dev.txt
+    python -m pytest -q        # aislamiento entre usuarios, reglas de negocio, importar, compartir...
+
+Las pruebas también corren solas en GitHub Actions en cada push (`.github/workflows/pruebas.yml`).
 
 Para abrir la app local necesitas el mismo Firebase y credenciales de Google:
 
     gcloud auth application-default login
     FIREBASE_API_KEY=AIza... FIREBASE_PROJECT_ID=tu-proyecto python main.py   # http://127.0.0.1:8080
 
-Los datos locales se guardan en `datos.json`, separados por cuenta. El formato cambió: un
-`datos.json` de la versión anterior se ignora (no se borra).
+Los datos locales se guardan en `datos.json`, separados por cuenta (está en `.gitignore`).
+
+## Versión de los datos
+Cada registro lleva `v` (versión del esquema, hoy 1). Los campos nuevos se rellenan solos al
+leer y guardar (`validar()` en `main.py`), así que agregar campos no exige migraciones.
 
 ## Borrar al terminar
     gcloud run services delete mi-bitacora --region us-central1

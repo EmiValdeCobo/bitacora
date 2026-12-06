@@ -58,19 +58,21 @@ sleep 30
 echo "4/4 Publicando (tarda unos minutos)..."
 VARIABLES="$(mktemp --suffix=.yaml)"
 trap 'rm -f "$VARIABLES"' EXIT
-API_KEY="$API_KEY" PROYECTO="$PROYECTO" CORREOS="$CORREOS" python3 -c '
+TMDB_API_KEY="${TMDB_API_KEY:-}" API_KEY="$API_KEY" PROYECTO="$PROYECTO" CORREOS="$CORREOS" python3 -c '
 import json, os
 v = {
     "FIREBASE_API_KEY": os.environ["API_KEY"],
     "FIREBASE_PROJECT_ID": os.environ["PROYECTO"],
     "FIREBASE_AUTH_DOMAIN": os.environ["PROYECTO"] + ".firebaseapp.com",
 }
+if os.environ.get("TMDB_API_KEY", "").strip():
+    v["TMDB_API_KEY"] = os.environ["TMDB_API_KEY"].strip()  # opcional: datos de series y películas
 if os.environ["CORREOS"].strip():
     v["CORREOS_PERMITIDOS"] = os.environ["CORREOS"].strip()
 print(json.dumps(v))
 ' > "$VARIABLES"
 
-# --env-vars-file reemplaza las variables anteriores: así desaparecen APP_PASSWORD y SECRET_KEY
+# --env-vars-file reemplaza todas las variables anteriores del servicio
 gcloud run deploy "$SERVICIO" --source . --region "$REGION" \
   --allow-unauthenticated --service-account "$CUENTA" \
   --max-instances 1 --min-instances 0 --memory 512Mi --env-vars-file "$VARIABLES" --quiet

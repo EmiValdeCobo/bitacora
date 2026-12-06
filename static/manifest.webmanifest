@@ -1,0 +1,17 @@
+{
+  "name": "Mi Bitácora",
+  "short_name": "Bitácora",
+  "description": "Anota en qué capítulo vas de tus mangas, libros, series y películas.",
+  "lang": "es",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f1e7",
+  "theme_color": "#5b3fd6",
+  "icons": [
+    { "src": "/static/logo.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/static/icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/static/icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/static/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

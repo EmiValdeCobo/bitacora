@@ -2,12 +2,25 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Mi Bitácora</title>
+  <meta name="description" content="Anota en qué capítulo vas de tus mangas, libros, series y películas.">
+  <meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14121a" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icono-180.png') }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js">
   <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+  <script src="{{ url_for('static', filename='js/tema.js') }}"></script>
 </head>
 <body>
+  <div id="cargando" class="cargando" role="status">
+    <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="56" height="56">
+    <span>Abriendo tu bitácora…</span>
+  </div>
+
   <section id="acceso" class="acceso" hidden>
     <div class="caja">
       <div class="cabeza-acceso">
@@ -16,9 +29,9 @@
         <p class="suave" id="sub-acceso">Entra para seguir tu registro de lo que lees y ves.</p>
       </div>
 
-      <div class="pestanas" role="tablist" aria-label="Tipo de acceso">
-        <button type="button" role="tab" id="tab-entrar" aria-selected="true">Iniciar sesión</button>
-        <button type="button" role="tab" id="tab-crear" aria-selected="false">Crear cuenta</button>
+      <div class="pestanas" aria-label="Tipo de acceso">
+        <button type="button" id="tab-entrar" aria-pressed="true">Iniciar sesión</button>
+        <button type="button" id="tab-crear" aria-pressed="false">Crear cuenta</button>
       </div>
 
       <button type="button" id="entrar" class="google">
@@ -49,64 +62,140 @@
   </section>
 
   <div id="app" hidden>
-  <header>
-    <div class="marca">
-      <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="44" height="44">
-      <div>
-        <h1>Mi Bitácora</h1>
-        <p>Lo que leo y lo que veo</p>
+    <header class="barra">
+      <div class="marca">
+        <img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="40" height="40">
+        <div>
+          <h1>Mi Bitácora</h1>
+          <p class="suave">Lo que leo y lo que veo</p>
+        </div>
       </div>
-    </div>
-    <button id="nuevo" class="principal">+ Agregar</button>
-  </header>
+      <div class="barra-acciones">
+        <button id="btn-stats" class="icono" aria-label="Estadísticas" title="Estadísticas">📊</button>
+        <button id="btn-tema" class="icono" aria-label="Cambiar tema" title="Tema">🌗</button>
+        <button id="btn-cuenta" class="icono" aria-label="Mi cuenta y respaldos" title="Mi cuenta">⚙️</button>
+        <button id="nuevo" class="principal agregar" aria-label="Agregar título"><span aria-hidden="true">+</span><span class="txt"> Agregar</span></button>
+      </div>
+    </header>
 
-  <main>
-    <section id="resumen" aria-label="Resumen"></section>
+    <main>
+      <section id="resumen" class="resumen" aria-label="Resumen por estado"></section>
 
-    <section class="filtros">
-      <input id="buscar" type="search" placeholder="Buscar por título" aria-label="Buscar por título">
-      <select id="filtro-tipo" aria-label="Filtrar por tipo"><option value="">Todos los tipos</option></select>
-      <select id="filtro-estado" aria-label="Filtrar por estado"><option value="">Todos los estados</option></select>
-    </section>
+      <section id="continuar" class="continuar" aria-labelledby="titulo-continuar" hidden>
+        <h2 id="titulo-continuar">Continuar</h2>
+        <div class="carrusel" id="carrusel"></div>
+      </section>
 
-    <p id="aviso" role="status"></p>
-    <section id="lista"></section>
-  </main>
+      <section class="filtros" aria-label="Buscar y filtrar">
+        <input id="buscar" type="search" placeholder="Buscar por título, comentario o etiqueta" aria-label="Buscar">
+        <select id="filtro-tipo" aria-label="Filtrar por tipo"><option value="">Todos los tipos</option></select>
+        <select id="filtro-estado" aria-label="Filtrar por estado"><option value="">Todos los estados</option></select>
+        <select id="orden" aria-label="Ordenar">
+          <option value="reciente">Más recientes</option>
+          <option value="titulo">Título A-Z</option>
+          <option value="nota">Mejor nota</option>
+          <option value="avance">Más avanzados</option>
+        </select>
+        <div class="vistas" aria-label="Vista">
+          <button type="button" id="vista-lista" aria-pressed="true" aria-label="Vista de lista" title="Lista">☰</button>
+          <button type="button" id="vista-cuadricula" aria-pressed="false" aria-label="Vista de cuadrícula" title="Cuadrícula">▦</button>
+        </div>
+      </section>
+      <div id="chips" class="chips" aria-label="Filtros rápidos"></div>
 
-  <footer>
-    <button id="respaldo" class="enlace">Descargar respaldo</button>
-    <span><span id="cuenta" class="suave"></span> <button id="salir" class="enlace">Cerrar sesión</button></span>
-  </footer>
+      <section id="lista" class="lista vista-lista" aria-live="polite" aria-busy="true"></section>
+    </main>
 
-  <dialog id="dialogo">
-    <form id="formulario">
-      <h2 id="titulo-dialogo">Agregar</h2>
-      <label class="ancho">Título<input name="titulo" required maxlength="150"></label>
-      <label>Tipo<select name="tipo"></select></label>
-      <label>Estado<select name="estado"></select></label>
-      <label class="capitulos"><span id="etq-progreso">Capítulo actual</span><input name="progreso" type="number" min="0" step="any" inputmode="decimal"></label>
-      <label class="capitulos">Total (opcional)<input name="total" type="number" min="0" step="any" inputmode="decimal"></label>
-      <label class="capitulos">Temporada<input name="temporada" type="number" min="0" inputmode="numeric"></label>
-      <label>Mi nota (0 a 10)<input name="nota" type="number" min="0" max="10" step="0.1" inputmode="decimal"></label>
-      <label class="ancho">Enlace donde lo sigo<input name="enlace" type="url" maxlength="500" placeholder="https://"></label>
-      <label class="ancho">Enlace de la portada<input name="portada" type="url" maxlength="500" placeholder="https://"></label>
-      <label class="ancho">…o sube una imagen (se reduce a 400x600 y 300 KB)<input id="archivo" type="file" accept="image/*"></label>
-      <p class="ancho suave" id="estado-imagen"></p>
-      <label class="ancho casilla" id="quitar-imagen" hidden><input type="checkbox" id="quitar"> Quitar la imagen subida</label>
-      <label class="ancho">Comentario<textarea name="comentario" rows="3" maxlength="1000"></textarea></label>
-      <p class="error ancho" id="error-form"></p>
-      <div class="botones ancho">
+    <footer class="pie">
+      <span id="cuenta" class="suave"></span>
+      <button id="salir" class="enlace">Cerrar sesión</button>
+    </footer>
+  </div>
+
+  <dialog id="dialogo" class="hoja" aria-labelledby="titulo-dialogo">
+    <form id="formulario" novalidate>
+      <div class="hoja-cabeza">
+        <h2 id="titulo-dialogo">Agregar</h2>
+        <button type="button" class="icono cerrar" data-cerrar aria-label="Cerrar">✕</button>
+      </div>
+      <div class="hoja-cuerpo">
+        <label class="ancho">Título
+          <span class="con-boton">
+            <input name="titulo" required maxlength="150" autocomplete="off">
+            <button type="button" id="buscar-datos" title="Buscar portada y total">Buscar datos</button>
+          </span>
+        </label>
+        <div id="sugerencias" class="sugerencias ancho" role="list" hidden></div>
+        <label>Tipo<select name="tipo"></select></label>
+        <label>Estado<select name="estado"></select></label>
+        <label class="capitulos"><span id="etq-progreso">Capítulo actual</span><input name="progreso" type="number" min="0" step="any" inputmode="decimal"></label>
+        <label class="capitulos">Total (opcional)<input name="total" type="number" min="0" step="any" inputmode="decimal"></label>
+
+        <details class="ancho mas" id="mas-detalles">
+          <summary>Más detalles</summary>
+          <div class="rejilla">
+            <label class="capitulos">Temporada<input name="temporada" type="number" min="0" inputmode="numeric"></label>
+            <label>Mi nota (0 a 10)<input name="nota" type="number" min="0" max="10" step="0.1" inputmode="decimal"></label>
+            <label class="ancho casilla"><input type="checkbox" name="favorito" value="true"> Favorito ♥</label>
+            <label class="ancho">Etiquetas (separadas por coma)<input name="etiquetas" maxlength="320" placeholder="isekai, romance, releer" autocomplete="off"></label>
+            <label class="ancho">Enlace donde lo sigo<input name="enlace" type="url" maxlength="500" placeholder="https://"></label>
+            <label class="ancho">Enlace de la portada<input name="portada" type="url" maxlength="500" placeholder="https://"></label>
+            <label class="ancho">…o sube una imagen (se reduce sola)<input id="archivo" type="file" accept="image/*"></label>
+            <p class="ancho suave" id="estado-imagen" role="status"></p>
+            <label class="ancho casilla" id="quitar-imagen" hidden><input type="checkbox" id="quitar"> Quitar la imagen subida</label>
+            <label class="ancho">Comentario<textarea name="comentario" rows="3" maxlength="1000"></textarea></label>
+          </div>
+        </details>
+        <p class="error ancho" id="error-form" role="alert"></p>
+      </div>
+      <div class="botones">
         <button type="button" id="borrar" class="peligro">Eliminar</button>
         <span></span>
-        <button type="button" id="cancelar">Cancelar</button>
-        <button class="principal">Guardar</button>
+        <button type="button" data-cerrar>Cancelar</button>
+        <button class="principal" id="guardar">Guardar</button>
       </div>
     </form>
   </dialog>
 
-  </div>
+  <dialog id="dlg-stats" class="hoja" aria-labelledby="titulo-stats">
+    <div class="hoja-cabeza">
+      <h2 id="titulo-stats">Mis estadísticas</h2>
+      <button type="button" class="icono cerrar" data-cerrar aria-label="Cerrar">✕</button>
+    </div>
+    <div class="hoja-cuerpo" id="stats"></div>
+  </dialog>
 
-  <script type="application/json" id="config-firebase">{{ config_web|tojson }}</script>
-  <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+  <dialog id="dlg-cuenta" class="hoja" aria-labelledby="titulo-cuenta">
+    <div class="hoja-cabeza">
+      <h2 id="titulo-cuenta">Mi cuenta</h2>
+      <button type="button" class="icono cerrar" data-cerrar aria-label="Cerrar">✕</button>
+    </div>
+    <div class="hoja-cuerpo">
+      <section class="bloque">
+        <h3>Respaldos</h3>
+        <p class="suave">El respaldo guarda tus títulos (no las imágenes subidas).</p>
+        <div class="fila">
+          <button id="respaldo">Descargar respaldo</button>
+          <label class="boton">Importar respaldo<input id="importar" type="file" accept="application/json,.json" hidden></label>
+        </div>
+      </section>
+      <section class="bloque">
+        <h3>Compartir mi lista</h3>
+        <p class="suave">Crea un enlace de solo lectura. Muestra títulos, estado, avance y nota; nunca tus comentarios, enlaces ni correo.</p>
+        <div id="compartir-estado"></div>
+      </section>
+      <section class="bloque peligro-zona">
+        <h3>Borrar mi cuenta</h3>
+        <p class="suave">Borra todos tus títulos, imágenes y tu cuenta. No se puede deshacer.</p>
+        <label>Escribe BORRAR para confirmar<input id="confirmar-borrar" autocomplete="off"></label>
+        <button id="borrar-cuenta" class="peligro" disabled>Borrar mi cuenta</button>
+      </section>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="application/json" id="config">{{ {"firebase": config_web, "tipos": tipos, "estados": estados}|tojson }}</script>
+  <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>

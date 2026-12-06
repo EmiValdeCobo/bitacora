@@ -1,27 +1,38 @@
 """Mi Bitácora: registro personal de mangas, manhwas, series, películas y más.
 
-Cada persona entra con su cuenta de Google (Firebase Authentication). El servidor
-verifica el token de Google en CADA petición y saca el uid del token: nunca de lo
-que envía el navegador. Los datos viven separados por usuario:
+Cada persona entra con su cuenta (Firebase Authentication: Google o correo). El servidor
+verifica el token en CADA petición y saca el uid del token: nunca de lo que envía el
+navegador. Los datos viven separados por usuario:
+    usuarios/{uid}                    perfil (enlace para compartir, contador)
     usuarios/{uid}/registros/{id}
     usuarios/{uid}/portadas/{id}
+    compartidos/{token}               -> {"uid"} (solo lectura pública, revocable)
 """
 import base64
 import binascii
 import json
+import logging
 import os
 import re
+import secrets
 import struct
 import tempfile
 import threading
+import time
+import urllib.parse
+import urllib.request
 import uuid
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from functools import wraps
 
-from flask import Flask, Response, g, jsonify, render_template, request
+from flask import Flask, Response, abort, g, jsonify, render_template, request
 
-TIPOS = ["manga", "manhwa", "manhua", "novela", "libro", "anime", "serie", "pelicula"]
-ESTADOS = ["pendiente", "en_progreso", "completado", "pausado", "abandonado"]
+TIPOS = {"manga": "Manga", "manhwa": "Manhwa", "manhua": "Manhua", "novela": "Novela", "libro": "Libro",
+         "anime": "Anime", "serie": "Serie", "pelicula": "Película"}
+ESTADOS = {"en_progreso": "En progreso", "pendiente": "Pendiente", "completado": "Terminado",
+           "pausado": "Pausado", "abandonado": "Abandonado"}
+VERSION_DATOS = 1
 
 # K_SERVICE solo existe dentro de Cloud Run
 EN_NUBE = bool(os.environ.get("K_SERVICE"))
@@ -31,8 +42,16 @@ PORTADA_MAX_BYTES = 300 * 1024
 PORTADA_MAX_ANCHO = 400
 PORTADA_MAX_ALTO = 600
 
+# Límites por cuenta (evitan abuso y costos)
+MAX_REGISTROS = int(os.environ.get("MAX_REGISTROS", 2000))
+MAX_ESCRITURAS_MINUTO = int(os.environ.get("MAX_ESCRITURAS_MINUTO", 120))
+MAX_ETIQUETAS = 10
+
 ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 UID_VALIDO = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+TOKEN_VALIDO = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+log = logging.getLogger("bitacora")
 
 
 class ErrorAcceso(Exception):
@@ -41,6 +60,10 @@ class ErrorAcceso(Exception):
     def __init__(self, mensaje, codigo=401):
         super().__init__(mensaje)
         self.mensaje, self.codigo = mensaje, codigo
+
+
+class NoExiste(Exception):
+    """El registro desapareció entre la lectura y la escritura."""
 
 
 # ---------------------------------------------------------------- almacenes
@@ -65,32 +88,47 @@ class AlmacenLocal:
         os.replace(tmp, self.ruta)  # escritura atómica
 
     @staticmethod
-    def _espacio(datos, uid):
-        return datos.setdefault("usuarios", {}).setdefault(uid, {}).setdefault("registros", {}), \
-            datos["usuarios"][uid].setdefault("portadas", {})
+    def _usuario(datos, uid):
+        u = datos.setdefault("usuarios", {}).setdefault(uid, {})
+        u.setdefault("registros", {}), u.setdefault("portadas", {}), u.setdefault("perfil", {})
+        return u
 
     def listar(self, uid):
         with self.candado:
-            regs, _ = self._espacio(self._leer(), uid)
+            regs = self._usuario(self._leer(), uid)["registros"]
             return [dict(v, id=k) for k, v in regs.items()]
+
+    def contar(self, uid):
+        with self.candado:
+            return len(self._usuario(self._leer(), uid)["registros"])
 
     def obtener(self, uid, id_):
         with self.candado:
-            v = self._espacio(self._leer(), uid)[0].get(id_)
+            v = self._usuario(self._leer(), uid)["registros"].get(id_)
             return dict(v, id=id_) if v else None
 
     def crear(self, uid, item):
         with self.candado:
             datos = self._leer()
             id_ = uuid.uuid4().hex
-            self._espacio(datos, uid)[0][id_] = item
+            self._usuario(datos, uid)["registros"][id_] = item
             self._escribir(datos)
             return dict(item, id=id_)
+
+    def crear_varios(self, uid, items):
+        with self.candado:
+            datos = self._leer()
+            regs = self._usuario(datos, uid)["registros"]
+            for item in items:
+                regs[uuid.uuid4().hex] = item
+            self._escribir(datos)
 
     def actualizar(self, uid, id_, cambios):
         with self.candado:
             datos = self._leer()
-            regs, _ = self._espacio(datos, uid)
+            regs = self._usuario(datos, uid)["registros"]
+            if id_ not in regs:
+                raise NoExiste()
             regs[id_].update(cambios)
             self._escribir(datos)
             return dict(regs[id_], id=id_)
@@ -98,36 +136,71 @@ class AlmacenLocal:
     def borrar(self, uid, id_):
         with self.candado:
             datos = self._leer()
-            regs, port = self._espacio(datos, uid)
-            regs.pop(id_, None)
-            port.pop(id_, None)
+            u = self._usuario(datos, uid)
+            u["registros"].pop(id_, None)
+            u["portadas"].pop(id_, None)
             self._escribir(datos)
 
-    def guardar_portada(self, uid, id_, jpeg):
+    def guardar_portada(self, uid, id_, jpeg, version):
         with self.candado:
             datos = self._leer()
-            regs, port = self._espacio(datos, uid)
-            port[id_] = {"datos": base64.b64encode(jpeg).decode(), "actualizado": ahora()}
-            regs[id_]["portada_subida"] = True
+            u = self._usuario(datos, uid)
+            u["portadas"][id_] = {"datos": base64.b64encode(jpeg).decode(), "actualizado": version}
+            u["registros"][id_].update(portada_subida=True, portada_version=version)
             self._escribir(datos)
 
     def leer_portada(self, uid, id_):
         with self.candado:
-            p = self._espacio(self._leer(), uid)[1].get(id_)
+            p = self._usuario(self._leer(), uid)["portadas"].get(id_)
             return base64.b64decode(p["datos"]) if p else None
 
     def borrar_portada(self, uid, id_):
         with self.candado:
             datos = self._leer()
-            regs, port = self._espacio(datos, uid)
-            port.pop(id_, None)
-            if id_ in regs:
-                regs[id_]["portada_subida"] = False
+            u = self._usuario(datos, uid)
+            u["portadas"].pop(id_, None)
+            if id_ in u["registros"]:
+                u["registros"][id_].update(portada_subida=False, portada_version=None)
+            self._escribir(datos)
+
+    def perfil(self, uid):
+        with self.candado:
+            return dict(self._usuario(self._leer(), uid)["perfil"])
+
+    def guardar_perfil(self, uid, cambios):
+        with self.candado:
+            datos = self._leer()
+            self._usuario(datos, uid)["perfil"].update(cambios)
+            self._escribir(datos)
+
+    def compartido(self, token):
+        with self.candado:
+            return self._leer().get("compartidos", {}).get(token)
+
+    def guardar_compartido(self, token, uid):
+        with self.candado:
+            datos = self._leer()
+            datos.setdefault("compartidos", {})[token] = uid
+            self._escribir(datos)
+
+    def borrar_compartido(self, token):
+        with self.candado:
+            datos = self._leer()
+            datos.setdefault("compartidos", {}).pop(token, None)
+            self._escribir(datos)
+
+    def borrar_cuenta(self, uid):
+        with self.candado:
+            datos = self._leer()
+            token = datos.get("usuarios", {}).get(uid, {}).get("perfil", {}).get("compartir")
+            if token:
+                datos.setdefault("compartidos", {}).pop(token, None)
+            datos.get("usuarios", {}).pop(uid, None)
             self._escribir(datos)
 
 
 class AlmacenFirestore:
-    """usuarios/{uid}/registros/{id} y usuarios/{uid}/portadas/{id}."""
+    """usuarios/{uid}/registros/{id}, usuarios/{uid}/portadas/{id} y compartidos/{token}."""
 
     def __init__(self, cliente=None):
         if cliente is None:
@@ -136,14 +209,23 @@ class AlmacenFirestore:
             cliente = firestore.Client()
         self.db = cliente
 
+    def _usuario(self, uid):
+        return self.db.collection("usuarios").document(uid)
+
     def _regs(self, uid):
-        return self.db.collection("usuarios").document(uid).collection("registros")
+        return self._usuario(uid).collection("registros")
 
     def _port(self, uid):
-        return self.db.collection("usuarios").document(uid).collection("portadas")
+        return self._usuario(uid).collection("portadas")
 
     def listar(self, uid):
         return [dict(d.to_dict(), id=d.id) for d in self._regs(uid).stream()]
+
+    def contar(self, uid):
+        col = self._regs(uid)
+        if hasattr(col, "count"):  # agregación: 1 lectura por cada 1000 documentos
+            return int(col.count().get()[0][0].value)
+        return sum(1 for _ in col.stream())
 
     def obtener(self, uid, id_):
         d = self._regs(uid).document(id_).get()
@@ -154,17 +236,26 @@ class AlmacenFirestore:
         ref.set(item)
         return dict(item, id=ref.id)
 
+    def crear_varios(self, uid, items):
+        for item in items:  # pocas escrituras; un batch no aporta en este volumen
+            self._regs(uid).document().set(item)
+
     def actualizar(self, uid, id_, cambios):
-        self._regs(uid).document(id_).update(cambios)
+        try:
+            self._regs(uid).document(id_).update(cambios)
+        except Exception as e:  # google.api_core.exceptions.NotFound (o KeyError en el simulado)
+            if type(e).__name__ in ("NotFound", "KeyError"):
+                raise NoExiste() from e
+            raise
         return self.obtener(uid, id_)
 
     def borrar(self, uid, id_):
         self._regs(uid).document(id_).delete()
         self._port(uid).document(id_).delete()
 
-    def guardar_portada(self, uid, id_, jpeg):
-        self._port(uid).document(id_).set({"datos": jpeg, "actualizado": ahora()})
-        self._regs(uid).document(id_).update({"portada_subida": True})
+    def guardar_portada(self, uid, id_, jpeg, version):
+        self._port(uid).document(id_).set({"datos": jpeg, "actualizado": version})
+        self._regs(uid).document(id_).update({"portada_subida": True, "portada_version": version})
 
     def leer_portada(self, uid, id_):
         d = self._port(uid).document(id_).get()
@@ -172,7 +263,34 @@ class AlmacenFirestore:
 
     def borrar_portada(self, uid, id_):
         self._port(uid).document(id_).delete()
-        self._regs(uid).document(id_).update({"portada_subida": False})
+        self._regs(uid).document(id_).update({"portada_subida": False, "portada_version": None})
+
+    def perfil(self, uid):
+        d = self._usuario(uid).get()
+        return d.to_dict() if d.exists else {}
+
+    def guardar_perfil(self, uid, cambios):
+        ref = self._usuario(uid)
+        ref.set(dict(self.perfil(uid), **cambios))
+
+    def compartido(self, token):
+        d = self.db.collection("compartidos").document(token).get()
+        return d.to_dict().get("uid") if d.exists else None
+
+    def guardar_compartido(self, token, uid):
+        self.db.collection("compartidos").document(token).set({"uid": uid})
+
+    def borrar_compartido(self, token):
+        self.db.collection("compartidos").document(token).delete()
+
+    def borrar_cuenta(self, uid):
+        token = self.perfil(uid).get("compartir")
+        if token:
+            self.borrar_compartido(token)
+        for col in (self._regs(uid), self._port(uid)):
+            for d in col.stream():
+                col.document(d.id).delete()
+        self._usuario(uid).delete()
 
 
 # ------------------------------------------------------- verificación de token
@@ -208,6 +326,16 @@ def verificador_sin_configurar(token):
     raise ErrorAcceso("Falta configurar Firebase (FIREBASE_PROJECT_ID).", 503)
 
 
+def borrador_firebase(uid):
+    """Borra la cuenta de Firebase Authentication (los datos se borran antes)."""
+    from firebase_admin import auth
+
+    try:
+        auth.delete_user(uid)
+    except auth.UserNotFoundError:
+        pass
+
+
 def ahora():
     return datetime.now(timezone.utc).isoformat()
 
@@ -215,6 +343,8 @@ def ahora():
 def numero(valor, nombre, maximo=100000):
     if valor in (None, ""):
         return None
+    if isinstance(valor, bool):
+        raise ValueError(f"{nombre} debe ser un número")
     try:
         n = float(valor)
     except (TypeError, ValueError):
@@ -228,6 +358,23 @@ def texto(valor, largo):
     return str(valor or "").strip()[:largo]
 
 
+def etiquetas(valor):
+    if valor in (None, ""):
+        return []
+    if isinstance(valor, str):
+        valor = valor.split(",")
+    if not isinstance(valor, list):
+        raise ValueError("Etiquetas no válidas")
+    limpias = []
+    for e in valor:
+        e = texto(e, 30).lower()
+        if e and e not in limpias:
+            limpias.append(e)
+    if len(limpias) > MAX_ETIQUETAS:
+        raise ValueError(f"Máximo {MAX_ETIQUETAS} etiquetas")
+    return limpias
+
+
 def validar(datos, actual=None):
     """Devuelve el registro completo y válido, mezclando los cambios con lo actual."""
     if not isinstance(datos, dict):
@@ -235,7 +382,7 @@ def validar(datos, actual=None):
     base = {
         "titulo": "", "tipo": "manga", "estado": "en_progreso", "progreso": 0,
         "total": None, "temporada": None, "nota": None, "enlace": "",
-        "portada": "", "comentario": "",
+        "portada": "", "comentario": "", "etiquetas": [], "favorito": False,
     }
     if actual:
         base.update({k: actual.get(k, v) for k, v in base.items()})
@@ -252,6 +399,9 @@ def validar(datos, actual=None):
         "enlace": texto(base["enlace"], 500),
         "portada": texto(base["portada"], 500),
         "comentario": texto(base["comentario"], 1000),
+        "etiquetas": etiquetas(base["etiquetas"]),
+        "favorito": base["favorito"] in (True, "true", "on", "1", 1),
+        "v": VERSION_DATOS,
     }
     if not item["titulo"]:
         raise ValueError("Escribe un título")
@@ -276,6 +426,17 @@ def validar(datos, actual=None):
             item["estado"] = "completado"
         elif item["estado"] == "completado":
             item["estado"] = "en_progreso"  # salieron capítulos nuevos o se corrigió el avance
+
+    # Fechas automáticas: cuándo empezó y cuándo terminó
+    antes = actual or {}
+    item["iniciado_en"] = antes.get("iniciado_en")
+    item["terminado_en"] = antes.get("terminado_en")
+    if item["estado"] in ("en_progreso", "completado") and not item["iniciado_en"]:
+        item["iniciado_en"] = ahora()
+    if item["estado"] == "completado" and antes.get("estado") != "completado":
+        item["terminado_en"] = ahora()
+    elif item["estado"] != "completado":
+        item["terminado_en"] = None
     return item
 
 
@@ -324,9 +485,72 @@ def leer_portada_enviada(cuerpo):
     return jpeg
 
 
-def crear_app(almacen=None, verificador=None):
+# --------------------------------------------------- búsqueda de datos externos
+def _pedir_json(url, datos=None, cabeceras=None, espera=6):
+    req = urllib.request.Request(url, data=json.dumps(datos).encode() if datos else None,
+                                 headers={"Content-Type": "application/json", "Accept": "application/json",
+                                          "User-Agent": "mi-bitacora/1.0", **(cabeceras or {})})
+    with urllib.request.urlopen(req, timeout=espera) as r:  # noqa: S310 (URLs fijas https)
+        return json.load(r)
+
+
+ANILIST = """query ($q: String, $tipo: MediaType, $pais: CountryCode) {
+  Page(perPage: 6) { media(search: $q, type: $tipo, countryOfOrigin: $pais, sort: SEARCH_MATCH) {
+    title { romaji english } coverImage { large } chapters episodes format } } }"""
+
+
+def buscador_externo(q, tipo):
+    """Busca título, portada y total en AniList, Open Library o TMDB. Devuelve una lista corta."""
+    if tipo in ("manga", "manhwa", "manhua", "novela", "anime"):
+        variables = {"q": q, "tipo": "ANIME" if tipo == "anime" else "MANGA"}
+        variables["pais"] = {"manga": "JP", "manhwa": "KR", "manhua": "CN"}.get(tipo)
+        if not variables["pais"]:
+            del variables["pais"]
+        d = _pedir_json("https://graphql.anilist.co", {"query": ANILIST, "variables": variables})
+        return [{"titulo": m["title"]["english"] or m["title"]["romaji"], "portada": (m.get("coverImage") or {}).get("large") or "",
+                 "total": m.get("episodes") if tipo == "anime" else m.get("chapters")}
+                for m in d["data"]["Page"]["media"]]
+    if tipo == "libro":
+        d = _pedir_json("https://openlibrary.org/search.json?limit=6&fields=title,cover_i&q=" + urllib.parse.quote(q))
+        return [{"titulo": b["title"], "total": None,
+                 "portada": f"https://covers.openlibrary.org/b/id/{b['cover_i']}-L.jpg" if b.get("cover_i") else ""}
+                for b in d.get("docs", [])]
+    clave = os.environ.get("TMDB_API_KEY", "")
+    if not clave:
+        return []
+    ruta = "movie" if tipo == "pelicula" else "tv"
+    d = _pedir_json(f"https://api.themoviedb.org/3/search/{ruta}?language=es-MX&query=" + urllib.parse.quote(q),
+                    cabeceras={"Authorization": f"Bearer {clave}"})
+    return [{"titulo": r.get("title") or r.get("name"), "total": None,
+             "portada": f"https://image.tmdb.org/t/p/w342{r['poster_path']}" if r.get("poster_path") else ""}
+            for r in d.get("results", [])[:6]]
+
+
+# ------------------------------------------------------------------- la app
+class Limitador:
+    """Cuenta escrituras por uid en una ventana de 60 s (en memoria: basta con 1 instancia)."""
+
+    def __init__(self, maximo):
+        self.maximo, self.marcas, self.candado = maximo, defaultdict(deque), threading.Lock()
+
+    def permitir(self, uid):
+        ahora_ = time.monotonic()
+        with self.candado:
+            q = self.marcas[uid]
+            while q and ahora_ - q[0] > 60:
+                q.popleft()
+            if len(q) >= self.maximo:
+                return False
+            q.append(ahora_)
+            return True
+
+
+CAMPOS_PUBLICOS = ("titulo", "tipo", "estado", "progreso", "total", "temporada", "nota", "portada", "favorito")
+
+
+def crear_app(almacen=None, verificador=None, borrador=None, buscador=None):
     app = Flask(__name__)
-    app.config["MAX_CONTENT_LENGTH"] = 600 * 1024  # una portada en base64 pesa ~400 KB
+    app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024  # importar respaldos grandes; portadas se validan aparte
 
     config_web = {
         "apiKey": os.environ.get("FIREBASE_API_KEY", ""),
@@ -345,6 +569,26 @@ def crear_app(almacen=None, verificador=None):
         )
     if almacen is None:
         almacen = AlmacenFirestore() if EN_NUBE else AlmacenLocal("datos.json")
+    borrador = borrador or (borrador_firebase if config_web["projectId"] else (lambda uid: None))
+    buscador = buscador or buscador_externo
+    limitador = Limitador(MAX_ESCRITURAS_MINUTO)
+
+    auth_dominio = config_web["authDomain"] or "*.firebaseapp.com"
+    csp = "; ".join([
+        "default-src 'self'",
+        "script-src 'self' https://www.gstatic.com https://apis.google.com",
+        "style-src 'self'",
+        "img-src 'self' https: data: blob:",
+        "connect-src 'self' https://www.gstatic.com https://identitytoolkit.googleapis.com "
+        "https://securetoken.googleapis.com https://www.googleapis.com",
+        f"frame-src https://{auth_dominio} https://accounts.google.com https://apis.google.com",
+        "manifest-src 'self'",
+        "worker-src 'self'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+    ])
 
     def protegido(f):
         @wraps(f)
@@ -367,6 +611,8 @@ def crear_app(almacen=None, verificador=None):
                 return jsonify(error="Se esperaba JSON"), 415
             if not ID_VALIDO.match(str(kw.get("id_", "x"))):
                 return jsonify(error="No existe"), 404
+            if request.method != "GET" and not limitador.permitir(uid):
+                return jsonify(error="Vas muy rápido. Espera un minuto."), 429
             return f(*a, **kw)
 
         return envoltura
@@ -375,7 +621,12 @@ def crear_app(almacen=None, verificador=None):
     def cabeceras(r):
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"
-        if request.path.startswith("/api/"):
+        r.headers["X-Frame-Options"] = "DENY"
+        r.headers["Content-Security-Policy"] = csp
+        r.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"  # popup de Google
+        if EN_NUBE:
+            r.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        if request.path.startswith("/api/") and "Cache-Control" not in r.headers:
             r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -383,9 +634,47 @@ def crear_app(almacen=None, verificador=None):
     def demasiado_grande(_):
         return jsonify(error="El archivo es demasiado grande"), 413
 
+    @app.errorhandler(Exception)
+    def error_inesperado(e):
+        from werkzeug.exceptions import HTTPException
+
+        if isinstance(e, HTTPException):
+            if request.path.startswith("/api/"):
+                return jsonify(error=e.description), e.code
+            return e
+        log.exception("Error inesperado")
+        return jsonify(error="Algo salió mal en el servidor. Intenta de nuevo."), 500
+
+    def con_registro(f):
+        """Carga el registro de la cuenta o responde 404."""
+        @wraps(f)
+        def envoltura(id_):
+            actual = almacen.obtener(g.uid, id_)
+            if not actual:
+                return jsonify(error="No existe"), 404
+            try:
+                return f(id_, actual)
+            except NoExiste:
+                return jsonify(error="No existe"), 404
+        return envoltura
+
     @app.get("/")
     def inicio():
-        return render_template("index.html", config_web=config_web)
+        return render_template("index.html", config_web=config_web,
+                               tipos=list(TIPOS.items()), estados=list(ESTADOS.items()))  # listas: conservan el orden
+
+    @app.get("/sw.js")
+    def service_worker():
+        r = app.send_static_file("sw.js")
+        r.headers["Cache-Control"] = "no-cache"
+        r.headers["Service-Worker-Allowed"] = "/"
+        return r
+
+    @app.get("/manifest.webmanifest")
+    def manifiesto():
+        r = app.send_static_file("manifest.webmanifest")
+        r.mimetype = "application/manifest+json"
+        return r
 
     @app.get("/api/registros")
     @protegido
@@ -401,15 +690,15 @@ def crear_app(almacen=None, verificador=None):
             item = validar(request.get_json(silent=True))
         except ValueError as e:
             return jsonify(error=str(e)), 400
+        if almacen.contar(g.uid) >= MAX_REGISTROS:
+            return jsonify(error=f"Llegaste al máximo de {MAX_REGISTROS} títulos."), 409
         item["creado"] = item["actualizado"] = ahora()
         return jsonify(almacen.crear(g.uid, item)), 201
 
     @app.patch("/api/registros/<id_>")
     @protegido
-    def editar(id_):
-        actual = almacen.obtener(g.uid, id_)
-        if not actual:
-            return jsonify(error="No existe"), 404
+    @con_registro
+    def editar(id_, actual):
         try:
             item = validar(request.get_json(silent=True), actual)
         except ValueError as e:
@@ -419,13 +708,13 @@ def crear_app(almacen=None, verificador=None):
 
     @app.post("/api/registros/<id_>/avanzar")
     @protegido
-    def avanzar(id_):
-        actual = almacen.obtener(g.uid, id_)
-        if not actual:
-            return jsonify(error="No existe"), 404
+    @con_registro
+    def avanzar(id_, actual):
         if actual["tipo"] == "pelicula":
             cambios = {"estado": "completado"}
         else:
+            if actual.get("estado") == "completado" and not actual.get("total"):
+                return jsonify(error="Ya está terminado. Edítalo si salieron capítulos nuevos."), 409
             siguiente = actual.get("progreso", 0) + 1
             if actual.get("total"):
                 siguiente = min(siguiente, actual["total"])
@@ -442,15 +731,15 @@ def crear_app(almacen=None, verificador=None):
 
     @app.put("/api/registros/<id_>/portada")
     @protegido
-    def subir_portada(id_):
-        if not almacen.obtener(g.uid, id_):
-            return jsonify(error="No existe"), 404
+    @con_registro
+    def subir_portada(id_, actual):
         try:
             jpeg = leer_portada_enviada(request.get_json(silent=True))
         except ValueError as e:
             return jsonify(error=str(e)), 400
-        almacen.guardar_portada(g.uid, id_, jpeg)
-        return jsonify(ok=True)
+        version = uuid.uuid4().hex[:12]
+        almacen.guardar_portada(g.uid, id_, jpeg, version)
+        return jsonify(almacen.obtener(g.uid, id_))
 
     @app.get("/api/registros/<id_>/portada")
     @protegido
@@ -458,21 +747,126 @@ def crear_app(almacen=None, verificador=None):
         jpeg = almacen.leer_portada(g.uid, id_)
         if jpeg is None:
             return jsonify(error="No existe"), 404
-        return Response(jpeg, mimetype="image/jpeg")
+        r = Response(jpeg, mimetype="image/jpeg")
+        # La URL lleva ?v=<versión>: si cambia la imagen, cambia la URL
+        r.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return r
 
     @app.delete("/api/registros/<id_>/portada")
     @protegido
-    def quitar_portada(id_):
-        if not almacen.obtener(g.uid, id_):
-            return jsonify(error="No existe"), 404
+    @con_registro
+    def quitar_portada(id_, actual):
         almacen.borrar_portada(g.uid, id_)
-        return jsonify(ok=True)
+        return jsonify(almacen.obtener(g.uid, id_))
 
     @app.get("/api/exportar")
     @protegido
     def exportar():
-        r = jsonify(almacen.listar(g.uid))  # solo registros, sin imágenes
+        r = jsonify({"app": "mi-bitacora", "version": VERSION_DATOS, "exportado": ahora(),
+                     "registros": almacen.listar(g.uid)})  # solo registros, sin imágenes
         r.headers["Content-Disposition"] = "attachment; filename=mi-bitacora.json"
+        return r
+
+    @app.post("/api/importar")
+    @protegido
+    def importar():
+        cuerpo = request.get_json(silent=True)
+        lista = cuerpo.get("registros") if isinstance(cuerpo, dict) else cuerpo
+        if not isinstance(lista, list) or not lista:
+            return jsonify(error="El archivo no tiene registros"), 400
+        existentes = {(r.get("titulo", "").strip().lower(), r.get("tipo")) for r in almacen.listar(g.uid)}
+        libres = MAX_REGISTROS - len(existentes)
+        nuevos, omitidos, errores = [], 0, 0
+        for crudo in lista[:MAX_REGISTROS]:
+            try:
+                item = validar({k: v for k, v in (crudo or {}).items() if k not in ("portada_subida", "id")})
+            except (ValueError, AttributeError):
+                errores += 1
+                continue
+            clave = (item["titulo"].lower(), item["tipo"])
+            if clave in existentes:
+                omitidos += 1
+                continue
+            if len(nuevos) >= libres:
+                errores += 1
+                continue
+            existentes.add(clave)
+            for campo in ("creado", "iniciado_en", "terminado_en"):
+                if isinstance(crudo.get(campo), str):
+                    item[campo] = crudo[campo][:40]
+            item.setdefault("creado", ahora())
+            item["actualizado"] = crudo.get("actualizado") if isinstance(crudo.get("actualizado"), str) else ahora()
+            nuevos.append(item)
+        almacen.crear_varios(g.uid, nuevos)
+        return jsonify(importados=len(nuevos), omitidos=omitidos, errores=errores)
+
+    @app.get("/api/buscar")
+    @protegido
+    def buscar():
+        q, tipo = texto(request.args.get("q"), 100), request.args.get("tipo", "manga")
+        if len(q) < 2 or tipo not in TIPOS:
+            return jsonify([])
+        try:
+            resultados = buscador(q, tipo)
+        except Exception:  # servicio externo caído o lento: no es un error de la app
+            log.warning("Búsqueda externa falló", exc_info=True)
+            return jsonify(error="No se pudo buscar ahora. Llénalo a mano."), 502
+        return jsonify([dict(r, titulo=texto(r.get("titulo"), 150)) for r in resultados if r.get("titulo")])
+
+    @app.get("/api/cuenta")
+    @protegido
+    def ver_cuenta():
+        token = almacen.perfil(g.uid).get("compartir")
+        return jsonify(compartir=token, max_registros=MAX_REGISTROS)
+
+    @app.post("/api/compartir")
+    @protegido
+    def compartir():
+        anterior = almacen.perfil(g.uid).get("compartir")
+        if anterior:
+            almacen.borrar_compartido(anterior)
+        token = secrets.token_urlsafe(18)
+        almacen.guardar_compartido(token, g.uid)
+        almacen.guardar_perfil(g.uid, {"compartir": token})
+        return jsonify(compartir=token)
+
+    @app.delete("/api/compartir")
+    @protegido
+    def dejar_de_compartir():
+        token = almacen.perfil(g.uid).get("compartir")
+        if token:
+            almacen.borrar_compartido(token)
+        almacen.guardar_perfil(g.uid, {"compartir": None})
+        return jsonify(compartir=None)
+
+    @app.delete("/api/cuenta")
+    @protegido
+    def borrar_cuenta():
+        cuerpo = request.get_json(silent=True) or {}
+        if cuerpo.get("confirmar") != "BORRAR":
+            return jsonify(error="Escribe BORRAR para confirmar"), 400
+        almacen.borrar_cuenta(g.uid)
+        borrador(g.uid)
+        return jsonify(ok=True)
+
+    # ---- lista compartida (pública, solo lectura, sin datos personales)
+    def registros_publicos(token):
+        if not TOKEN_VALIDO.match(token or ""):
+            return None
+        uid = almacen.compartido(token)
+        if not uid:
+            return None
+        items = sorted(almacen.listar(uid), key=lambda i: i.get("actualizado", ""), reverse=True)
+        return [{k: i.get(k) for k in CAMPOS_PUBLICOS} for i in items]
+
+    @app.get("/c/<token>")
+    def ver_compartida(token):
+        items = registros_publicos(token)
+        if items is None:
+            abort(404)
+        r = Response(render_template("compartida.html", registros=items, tipos=TIPOS, estados=ESTADOS))
+        r.headers["X-Robots-Tag"] = "noindex"
+        r.headers["Cache-Control"] = "no-store"
         return r
 
     return app
